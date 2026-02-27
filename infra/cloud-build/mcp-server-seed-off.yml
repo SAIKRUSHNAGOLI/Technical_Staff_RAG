@@ -1,0 +1,113 @@
+steps:
+  # ------------------------------------------------------------------
+  # 0. Cloud SQL Auth Proxy バイナリを取得
+  # ------------------------------------------------------------------
+  - name: "gcr.io/cloud-builders/wget"
+    id: Install-Proxy
+    entrypoint: "bash"
+    args:
+      - -c
+      - |
+        wget -O /workspace/cloud-sql-proxy \
+          https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/v2.16.0/cloud-sql-proxy.linux.amd64
+        chmod +x /workspace/cloud-sql-proxy
+
+  # ------------------------------------------------------------------
+  # 1. Alembic Migrate ― Proxy を立ち上げてから migrate
+  # ------------------------------------------------------------------
+  - name: "python:3.11-slim"
+    id: Alembic-Migrate
+    waitFor: ["Install-Proxy"]
+    entrypoint: "bash"
+    env:
+      - "_PATENT_INSTANCE_CONNECTION_NAME=${_PATENT_INSTANCE_CONNECTION_NAME}"
+      - "_PATENT_DB_USER=${_PATENT_DB_USER}"
+      - "_PATENT_DB_USER_PASS=${_PATENT_DB_USER_PASS}"
+      - "_PATENT_DB_NAME=${_PATENT_DB_NAME}"
+    args:
+      - -c
+      - |
+        # (a) 必要なパッケージをインストール
+        apt-get update -y && apt-get install -y build-essential libpq-dev ca-certificates openssl netcat-traditional curl && update-ca-certificates
+
+        # (b) Cloud SQL Auth Proxy をバックグラウンド起動
+        /workspace/cloud-sql-proxy "${_PATENT_INSTANCE_CONNECTION_NAME}" --port 5432 &
+        # Proxy が LISTEN するまで最大 10 秒待機
+        for i in $(seq 1 10); do
+          nc -z 127.0.0.1 5432 && break
+          echo "⏳ Waiting Cloud SQL Proxy..." && sleep 1
+        done
+
+        # (c) 特許DB用接続文字列をエクスポート
+        export DATABASE_URL="postgresql://$_PATENT_DB_USER:$_PATENT_DB_USER_PASS@127.0.0.1:5432/$_PATENT_DB_NAME"
+
+        # (d) uvをインストールして依存関係をセットアップ
+        pip install --upgrade pip setuptools wheel
+        pip install uv
+
+        # (e) 依存関係をインストール
+        cd mcp-server
+        uv sync --frozen
+
+        # (f) Alembicマイグレーション実行
+        .venv/bin/alembic upgrade head
+
+  # ------------------------------------------------------------------
+  # 2. Docker イメージのビルド
+  # ------------------------------------------------------------------
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - "--no-cache"
+      - "-t"
+      - >-
+        $_AR_HOSTNAME/$_AR_PROJECT_ID/$_AR_REPOSITORY/$REPO_NAME/$_SERVICE_NAME:$COMMIT_SHA
+      - mcp-server
+      - "-f"
+      - mcp-server/Dockerfile
+    id: Build
+    waitFor: ["Alembic-Migrate"]
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - push
+      - >-
+        $_AR_HOSTNAME/$_AR_PROJECT_ID/$_AR_REPOSITORY/$REPO_NAME/$_SERVICE_NAME:$COMMIT_SHA
+    id: Push
+  - name: "gcr.io/google.com/cloudsdktool/cloud-sdk:slim"
+    args:
+      - run
+      - services
+      - update
+      - $_SERVICE_NAME
+      - "--platform=managed"
+      - >-
+        --image=$_AR_HOSTNAME/$_AR_PROJECT_ID/$_AR_REPOSITORY/$REPO_NAME/$_SERVICE_NAME:$COMMIT_SHA
+      - >-
+        --labels=managed-by=gcp-cloud-build-deploy-cloud-run,commit-sha=$COMMIT_SHA,gcb-build-id=$BUILD_ID,gcb-trigger-id=$_TRIGGER_ID
+      - "--region=$_DEPLOY_REGION"
+    id: Deploy
+    entrypoint: gcloud
+images:
+  - >-
+    $_AR_HOSTNAME/$_AR_PROJECT_ID/$_AR_REPOSITORY/$REPO_NAME/$_SERVICE_NAME:$COMMIT_SHA
+options:
+  substitutionOption: ALLOW_LOOSE
+  logging: CLOUD_LOGGING_ONLY
+substitutions:
+  _DEPLOY_REGION: asia-northeast1
+  _AR_HOSTNAME: asia-northeast1-docker.pkg.dev
+  _AR_REPOSITORY: cloud-run-source-deploy
+  _AR_PROJECT_ID: aiproduct-crowdchem
+  _PLATFORM: managed
+  _TRIGGER_ID: 5ac6e7e0-53d5-4ded-8e35-9ddf4ff7c6e8
+  _SERVICE_NAME: ai-agent-mcp-server
+
+  # 特許DB接続情報
+  _PATENT_INSTANCE_CONNECTION_NAME: "aiproduct-crowdchem:asia-northeast1:ai-agent-patent-db"
+  _PATENT_DB_NAME: ai-agent-patent-db
+  _PATENT_DB_USER: ai-agent-patent-user
+  _PATENT_DB_USER_PASS: "a=9b7NLbUG&P6Gjg"
+tags:
+  - gcp-cloud-build-deploy-cloud-run
+  - gcp-cloud-build-deploy-cloud-run-managed
+  - ai-agent-mcp-server

@@ -1,0 +1,4 @@
+# 特許データ定期投入
+# 毎日深夜2時（JST）に実行
+# 出力はstdout/stderrに送られ、docker logsまたはAzure Monitorで収集される
+0 2 * * * cd /usr/src/app && LOG_LEVEL=INFO PYTHONPATH=/usr/src/app uv run python scripts/data/ingest/run_batch_ingest.py --prefix v2/xmls/ --skip-existing --output-json

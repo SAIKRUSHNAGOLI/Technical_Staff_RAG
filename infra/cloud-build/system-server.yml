@@ -1,0 +1,130 @@
+steps:
+  # ------------------------------------------------------------------
+  # 0. .env 生成（フロント用のみ。DATABASE_URL は後で動的に組み立てる）
+  # ------------------------------------------------------------------
+  - name: "bash"
+    id: Prepare-env
+    entrypoint: "bash"
+    args:
+      - -c
+      - |
+        echo "FRONT_APP_URL=${_FRONT_APP_URL}" >> system-server/.env
+
+  # ------------------------------------------------------------------
+  # 1. Cloud SQL Auth Proxy バイナリを取得
+  # ------------------------------------------------------------------
+  - name: "gcr.io/cloud-builders/wget"
+    id: Install-Proxy
+    entrypoint: "bash"
+    args:
+      - -c
+      - |
+        wget -O /workspace/cloud-sql-proxy \
+          https://storage.googleapis.com/cloud-sql-connectors/cloud-sql-proxy/v2.16.0/cloud-sql-proxy.linux.amd64
+        chmod +x /workspace/cloud-sql-proxy
+
+  # ------------------------------------------------------------------
+  # 2. Prisma Migrate ― Proxy を立ち上げてから deploy
+  # ------------------------------------------------------------------
+  - name: "node:20-bookworm-slim"
+    id: Prisma-Migrate
+    waitFor: ["Install-Proxy"]
+    entrypoint: "bash"
+    env:
+      - "_INSTANCE_CONNECTION_NAME=${_INSTANCE_CONNECTION_NAME}"
+      - "_DB_USER=${_DB_USER}"
+      - "_DB_USER_PASS=${_DB_USER_PASS}"
+      - "_DB_NAME=${_DB_NAME}"
+    args:
+      - -c
+      - |
+        # (a) OpenSSL をインストール（Prisma が必要）
+        apt-get update -y && apt-get install -y ca-certificates openssl netcat-traditional jq && update-ca-certificates
+
+        # (b) Cloud SQL Auth Proxy をバックグラウンド起動
+        /workspace/cloud-sql-proxy "${_INSTANCE_CONNECTION_NAME}" --port 5432 &
+        # Proxy が LISTEN するまで最大 10 秒待機
+        for i in $(seq 1 10); do
+          nc -z 127.0.0.1 5432 && break
+          echo "⏳ Waiting Cloud SQL Proxy..." && sleep 1
+        done
+
+        # (c) Prisma 用接続文字列をエクスポート
+        export DATABASE_URL="postgresql://$_DB_USER:$_DB_USER_PASS@127.0.0.1:5432/$_DB_NAME?schema=public"
+
+        # (d) マイグレーション実行
+        cd system-server
+        npx prisma migrate deploy --schema=src/vendors/prisma/schema.prisma
+
+  # ------------------------------------------------------------------
+  # 3. Docker イメージのビルド
+  # ------------------------------------------------------------------
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - "--no-cache"
+      - "-t"
+      - >-
+        $_AR_HOSTNAME/$_AR_PROJECT_ID/$_AR_REPOSITORY/$REPO_NAME/$_SERVICE_NAME:$COMMIT_SHA
+      - system-server
+      - "-f"
+      - system-server/Dockerfile
+    id: Build
+
+  # ------------------------------------------------------------------
+  # 4. Docker イメージのプッシュ
+  # ------------------------------------------------------------------
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - push
+      - >-
+        $_AR_HOSTNAME/$_AR_PROJECT_ID/$_AR_REPOSITORY/$REPO_NAME/$_SERVICE_NAME:$COMMIT_SHA
+    id: Push
+
+  # ------------------------------------------------------------------
+  # 5. Cloud Run へデプロイ
+  # ------------------------------------------------------------------
+  - name: "gcr.io/google.com/cloudsdktool/cloud-sdk:slim"
+    args:
+      - run
+      - services
+      - update
+      - $_SERVICE_NAME
+      - "--platform=managed"
+      - >-
+        --image=$_AR_HOSTNAME/$_AR_PROJECT_ID/$_AR_REPOSITORY/$REPO_NAME/$_SERVICE_NAME:$COMMIT_SHA
+      - >-
+        --labels=managed-by=gcp-cloud-build-deploy-cloud-run,commit-sha=$COMMIT_SHA,gcb-build-id=$BUILD_ID,gcb-trigger-id=$_TRIGGER_ID
+      - "--region=$_DEPLOY_REGION"
+      - "--quiet"
+    id: Deploy
+    entrypoint: gcloud
+images:
+  - >-
+    $_AR_HOSTNAME/$_AR_PROJECT_ID/$_AR_REPOSITORY/$REPO_NAME/$_SERVICE_NAME:$COMMIT_SHA
+options:
+  substitutionOption: ALLOW_LOOSE
+  logging: CLOUD_LOGGING_ONLY
+
+# ----------------------------------------------------------
+# 置換変数（*_DB_USER_PASS などは本来 Secret Manager 推奨）
+# ----------------------------------------------------------
+substitutions:
+  _AR_HOSTNAME: asia-northeast1-docker.pkg.dev
+  _TRIGGER_ID: d6e563ce-15bd-401c-a501-a71aa9b22a7b
+  _AR_REPOSITORY: cloud-run-source-deploy
+  _AR_PROJECT_ID: aiproduct-crowdchem
+  _PLATFORM: managed
+  _SERVICE_NAME: ai-agent-system-server
+  _DEPLOY_REGION: asia-northeast1
+
+  # 手動追加した環境変数
+  _INSTANCE_CONNECTION_NAME: "aiproduct-crowdchem:asia-northeast1:ai-agent-db"
+  _DB_NAME: ai-agent-db
+  _DB_USER_PASS: MSJIKLJB+qEO@hB6
+  _DB_USER: ai-agent-user
+  _FRONT_APP_URL: "https://ai-agent.crowdchem.info"
+tags:
+  - gcp-cloud-build-deploy-cloud-run
+  - gcp-cloud-build-deploy-cloud-run-managed
+  - ai-agent-system-server

@@ -1,0 +1,87 @@
+# ===================================
+# Cloud Build - Nginx デプロイ設定
+# Google Cloud Run 用
+# ===================================
+
+steps:
+  # ステップ 1: Docker イメージをビルド
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'build-nginx-image'
+    args:
+      - 'build'
+      - '-t'
+      - 'asia-northeast1-docker.pkg.dev/aiproduct-crowdchem/cloud-run-source-deploy/nginx:$COMMIT_SHA'
+      - '-t'
+      - 'asia-northeast1-docker.pkg.dev/aiproduct-crowdchem/cloud-run-source-deploy/nginx:latest'
+      - '-f'
+      - 'nginx/Dockerfile'
+      - 'nginx/'
+    timeout: '600s'
+
+  # ステップ 2: Artifact Registry にプッシュ（コミットSHA タグ）
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'push-nginx-image-sha'
+    args:
+      - 'push'
+      - 'asia-northeast1-docker.pkg.dev/aiproduct-crowdchem/cloud-run-source-deploy/nginx:$COMMIT_SHA'
+    waitFor: ['build-nginx-image']
+
+  # ステップ 3: Artifact Registry にプッシュ（latest タグ）
+  - name: 'gcr.io/cloud-builders/docker'
+    id: 'push-nginx-image-latest'
+    args:
+      - 'push'
+      - 'asia-northeast1-docker.pkg.dev/aiproduct-crowdchem/cloud-run-source-deploy/nginx:latest'
+    waitFor: ['build-nginx-image']
+
+  # ステップ 4: Cloud Run にデプロイ
+  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+    id: 'deploy-to-cloud-run'
+    entrypoint: gcloud
+    args:
+      - 'run'
+      - 'deploy'
+      - 'ai-agent-nginx'
+      - '--image'
+      - 'asia-northeast1-docker.pkg.dev/aiproduct-crowdchem/cloud-run-source-deploy/nginx:$COMMIT_SHA'
+      - '--region'
+      - 'asia-northeast1'
+      - '--platform'
+      - 'managed'
+      - '--allow-unauthenticated'
+      - '--port'
+      - '8080'
+      - '--cpu'
+      - '1000m'
+      - '--memory'
+      - '512Mi'
+      - '--min-instances'
+      - '1'
+      - '--max-instances'
+      - '10'
+      - '--timeout'
+      - '300'
+      - '--set-env-vars'
+      - >-
+        CLOUD_PROVIDER=gcp,
+        PORT=8080,
+        GCP_FRONTEND_URL=https://ai-agent-front-741867225250.asia-northeast1.run.app,
+        GCP_SYSTEM_SERVER_URL=https://ai-agent-system-server-741867225250.asia-northeast1.run.app,
+        GCP_AI_AGENT_SERVER_URL=https://ai-agent-server-741867225250.asia-northeast1.run.app
+    waitFor: ['push-nginx-image-sha', 'push-nginx-image-latest']
+    timeout: '900s'
+
+# ビルドオプション
+options:
+  logging: CLOUD_LOGGING_ONLY
+  machineType: 'N1_HIGHCPU_8'
+  dynamic_substitutions: true
+
+# タイムアウト設定
+timeout: '1800s'
+
+# 置換変数
+substitutions:
+  _SERVICE_NAME: 'ai-agent-nginx'
+  _REGION: 'asia-northeast1'
+  _PROJECT_ID: 'aiproduct-crowdchem'

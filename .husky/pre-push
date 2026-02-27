@@ -1,0 +1,8 @@
+# Frontend と System Server のビルドチェック
+echo "🔨 Building Frontend..."
+cd frontend && npm run build || exit 1
+
+echo "🔨 Building System Server..."
+cd ../system-server && npm run build || exit 1
+
+echo "✅ Build check passed!"

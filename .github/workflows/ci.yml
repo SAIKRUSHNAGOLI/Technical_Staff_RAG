@@ -1,0 +1,209 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+    branches:
+      - "**"
+
+jobs:
+  # Frontend チェック
+  frontend:
+    name: Frontend - Lint & Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "20"
+          cache: "pnpm"
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint check
+        working-directory: frontend
+        run: pnpm run lint
+
+      - name: Build check
+        working-directory: frontend
+        run: pnpm run build
+
+  # System Server チェック
+  system-server:
+    name: System Server - Lint, Type, Build & Test
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ai-agent-user
+          POSTGRES_PASSWORD: ai-agent-user-pass
+          POSTGRES_DB: ai-agent-db
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+    env:
+      DATABASE_URL: postgresql://ai-agent-user:ai-agent-user-pass@localhost:5432/ai-agent-db
+      NODE_ENV: test
+      JWT_SECRET: test-jwt-secret-for-ci
+      BASIC_AUTH_USER_NAME: test-user
+      BASIC_AUTH_PASSWORD: test-password
+      FRONT_APP_URL: http://localhost:3333
+      AI_AGENT_SERVER_URL: http://localhost:8222
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "20"
+          cache: "pnpm"
+          cache-dependency-path: system-server/pnpm-lock.yaml
+
+      - name: Install dependencies
+        working-directory: system-server
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate Prisma Client
+        working-directory: system-server
+        run: |
+          pnpm exec prisma generate --schema=src/vendors/prisma/schema.prisma
+          pnpm exec prisma generate --schema=src/vendors/prisma/qa-schema.prisma
+
+      - name: Run database migrations
+        working-directory: system-server
+        run: pnpm exec prisma migrate deploy
+
+      - name: Lint check
+        working-directory: system-server
+        run: pnpm run lint
+
+      - name: Type check
+        working-directory: system-server
+        run: pnpm exec tsc --noEmit
+
+      - name: Build check
+        working-directory: system-server
+        run: pnpm run build
+
+      - name: Run tests
+        working-directory: system-server
+        run: pnpm test
+
+  # AI Agent Server チェック
+  ai-agent-server:
+    name: AI Agent Server - Lint, Type & Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7.1.6
+        with:
+          enable-cache: true
+          cache-dependency-glob: "ai-agent-server/uv.lock"
+
+      - name: Install dependencies
+        working-directory: ai-agent-server
+        run: uv sync --extra dev
+
+      - name: Run tests
+        working-directory: ai-agent-server
+        run: uv run pytest
+
+  # MCP Server チェック
+  mcp-server:
+    name: MCP Server - Lint & Test
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+      redis:
+        image: redis:7-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 6379:6379
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+      REDIS_URL: redis://localhost:6379/0
+      MCP_SERVER_NAME: MCP Server
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: 8000
+      AUTH_METHOD: none
+      LOG_LEVEL: INFO
+      APP_ENV: test
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7.1.6
+        with:
+          enable-cache: true
+          cache-dependency-glob: "mcp-server/uv.lock"
+
+      - name: Install dependencies
+        working-directory: mcp-server
+        run: uv sync --all-extras --dev
+
+      - name: Run tests
+        working-directory: mcp-server
+        run: uv run pytest -s --cov=app --cov-report=term-missing

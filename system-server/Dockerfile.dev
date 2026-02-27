@@ -1,0 +1,32 @@
+FROM node:20-bookworm-slim
+
+WORKDIR /app/system-server
+
+ENV NODE_ENV=dev
+
+# 基本的な依存関係をインストール
+RUN apt-get update -y && apt-get install -y \
+    openssl \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN npm install -g pnpm
+
+# 依存関係をコピーしてインストール
+COPY package.json ./
+COPY pnpm-lock.yaml ./
+RUN pnpm install
+
+# PDF生成機能はフロントエンドに移行したため、Chrome/Puppeteer関連の設定は不要
+
+# スキーマファイルをコピー
+COPY src/vendors/prisma/schema.prisma ./src/vendors/prisma/
+
+# Prismaクライアントを生成（マイグレーションはdev起動時に実行）
+RUN npx prisma generate
+
+# サーバーのポートを公開
+EXPOSE 3755
+
+# Devサーバーを起動（Migration自動実行）
+CMD ["sh", "-c", "npx prisma migrate deploy && pnpm dev"]

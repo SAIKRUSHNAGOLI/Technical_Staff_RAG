@@ -1,0 +1,2 @@
+# lint-staged を使用して変更されたファイルのみ Lint チェック
+npx lint-staged

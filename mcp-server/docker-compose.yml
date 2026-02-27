@@ -1,0 +1,153 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: docker/app/Dockerfile.dev
+    container_name: ak-mcp-server
+    volumes:
+      - ./app:/usr/src/app/app
+      - ./tests:/usr/src/app/tests
+      - ./scripts:/usr/src/app/scripts
+      - ./seeds:/usr/src/app/seeds
+      - ./keys:/usr/src/app/keys
+      - ./alembic:/usr/src/app/alembic
+      - ./alembic.ini:/usr/src/app/alembic.ini
+      - ./pyproject.toml:/usr/src/app/pyproject.toml
+      - ./uv.lock:/usr/src/app/uv.lock
+      - ./Makefile:/usr/src/app/Makefile
+      # .venvディレクトリはコンテナ内のものを使用（マウントしない）
+    ports:
+      - "8030:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    env_file:
+      - .env
+    environment:
+      # Docker環境特有の設定のみ
+      - APP_ENV=${APP_ENV:-development}
+      # コンテナ内からはapp-dbサービス名で接続
+      - DATABASE_URL=postgresql://postgres:postgres@app-db:5432/postgres
+    depends_on:
+      # - app-db  # DB依存削除（ステートレス化）
+      - redis
+    networks:
+      - ak-mcp-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+
+  app-db:
+    image: postgres:17
+    restart: unless-stopped
+    volumes:
+      - app-db-store:/var/lib/postgresql/data
+    container_name: ak-mcp-db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5453:5432"
+    networks:
+      - ak-mcp-network
+
+  # テスト用DB（シーダー検証用）
+  test-db:
+    image: postgres:17
+    restart: unless-stopped
+    volumes:
+      - test-db-store:/var/lib/postgresql/data
+    container_name: ak-mcp-test-db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: test_import
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5454:5432"
+    networks:
+      - ak-mcp-network
+    profiles:
+      - test-db
+
+  # Redis for JWT token caching (optional)
+  redis:
+    image: redis:7-alpine
+    container_name: ak-mcp-redis
+    restart: unless-stopped
+    ports:
+      - "6380:6379"
+    volumes:
+      - redis-store:/data
+    command: redis-server --appendonly yes
+    networks:
+      - ak-mcp-network
+
+  # 定期バッチ処理
+  cron:
+    build:
+      context: .
+      dockerfile: docker/cron/Dockerfile
+    container_name: ak-mcp-cron
+    depends_on:
+      app:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      - APP_ENV=development
+      - TZ=Asia/Tokyo
+    volumes:
+      - ./app:/usr/src/app/app
+      - ./scripts:/usr/src/app/scripts
+      - ./pyproject.toml:/usr/src/app/pyproject.toml
+      - ./uv.lock:/usr/src/app/uv.lock
+      - ./scripts/cron/crontab:/etc/crontabs/root:ro
+    networks:
+      - ak-mcp-network
+
+  # テスト用クライアント
+  test-client:
+    build:
+      context: .
+      dockerfile: docker/app/Dockerfile.dev
+    container_name: ak-mcp-test-client
+    tty: true
+    stdin_open: true
+    volumes:
+      - ./app:/usr/src/app/app
+      - ./tests:/usr/src/app/tests
+      - ./scripts:/usr/src/app/scripts
+      - ./seeds:/usr/src/app/seeds
+      - ./keys:/usr/src/app/keys
+      - ./secure:/usr/src/app/secure
+      - ./alembic:/usr/src/app/alembic
+      - ./alembic.ini:/usr/src/app/alembic.ini
+      - ./pyproject.toml:/usr/src/app/pyproject.toml
+      - ./uv.lock:/usr/src/app/uv.lock
+    env_file:
+      - .env
+    environment:
+      - PYTHONPATH=/usr/src/app
+      - MCP_SERVER_URL=http://app:8000
+      - MCP_PROTOCOL=sse
+      - DATABASE_URL=postgresql://postgres:postgres@app-db:5432/postgres
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      - ak-mcp-network
+    profiles:
+      - test
+    command: ["sleep", "infinity"]
+
+volumes:
+  app-db-store:
+  test-db-store:
+  redis-store:
+
+networks:
+  ak-mcp-network:
+    driver: bridge

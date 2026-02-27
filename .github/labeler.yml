@@ -1,0 +1,50 @@
+# PR の変更ファイルに基づいて自動的にラベルを付与
+
+frontend:
+  - changed-files:
+      - any-glob-to-any-file: "frontend/**/*"
+
+system-server:
+  - changed-files:
+      - any-glob-to-any-file: "system-server/**/*"
+
+ai-agent-server:
+  - changed-files:
+      - any-glob-to-any-file: "ai-agent-server/**/*"
+
+mcp-server:
+  - changed-files:
+      - any-glob-to-any-file: "mcp-server/**/*"
+
+documentation:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "docs/**/*"
+          - "*.md"
+          - "**/*.md"
+
+ci-cd:
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".github/**/*"
+          - "docker-compose.yml"
+          - "Dockerfile"
+          - "**/Dockerfile"
+
+dependencies:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "package.json"
+          - "package-lock.json"
+          - "**/package.json"
+          - "**/package-lock.json"
+          - "pyproject.toml"
+          - "uv.lock"
+          - "**/pyproject.toml"
+          - "**/uv.lock"
+
+database:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "system-server/src/vendors/prisma/**/*"
+          - "**/migrations/**/*"

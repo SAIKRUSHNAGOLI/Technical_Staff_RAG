@@ -1,0 +1,2 @@
+# commitlint を使用してコミットメッセージをチェック
+npx --no -- commitlint --edit "$1"

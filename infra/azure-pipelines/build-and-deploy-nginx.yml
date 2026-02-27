@@ -1,0 +1,206 @@
+# ===================================
+# Azure Pipelines - Nginx デプロイ設定
+# Azure Container Apps 用
+# ===================================
+
+trigger:
+  branches:
+    include:
+      - master
+  paths:
+    include:
+      - nginx/*
+      - infra/azure-pipelines/build-and-deploy-nginx.yml
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  # Azure リソース設定
+  ACR_NAME: 'aiagentregistry'
+  ACR_LOGIN_SERVER: '$(ACR_NAME).azurecr.io'
+  RESOURCE_GROUP: 'ai-agent-rg'
+  LOCATION: 'japaneast'
+  CONTAINER_APPS_ENV: 'ai-agent-env'
+
+  # コンテナアプリ設定
+  CONTAINER_APP_NAME: 'ai-agent-nginx'
+  IMAGE_NAME: 'nginx'
+  IMAGE_TAG: '$(Build.SourceVersion)'
+
+  # Azure Container Apps の内部FQDN
+  AZURE_FRONTEND_URL: 'ai-agent-frontend.internal.japaneast.azurecontainerapps.io:3333'
+  AZURE_SYSTEM_SERVER_URL: 'ai-agent-system-server.internal.japaneast.azurecontainerapps.io:3755'
+  AZURE_AI_AGENT_SERVER_URL: 'ai-agent-server.internal.japaneast.azurecontainerapps.io:8222'
+
+stages:
+  # ===================================
+  # ステージ 1: ビルドとプッシュ
+  # ===================================
+  - stage: Build
+    displayName: 'Build and Push Docker Image'
+    jobs:
+      - job: BuildImage
+        displayName: 'Build Nginx Docker Image'
+        steps:
+          # Azure CLI のインストール
+          - task: AzureCLI@2
+            displayName: 'Azure CLI - Login to ACR'
+            inputs:
+              azureSubscription: 'AzureServiceConnection'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                # ACR にログイン
+                az acr login --name $(ACR_NAME)
+
+          # Docker イメージのビルドとプッシュ
+          - task: AzureCLI@2
+            displayName: 'Build and Push Nginx Image to ACR'
+            inputs:
+              azureSubscription: 'AzureServiceConnection'
+              scriptType: 'bash'
+              scriptLocation: 'inlineScript'
+              inlineScript: |
+                # Docker イメージをビルドしてACRにプッシュ
+                az acr build \
+                  --registry $(ACR_NAME) \
+                  --image $(IMAGE_NAME):$(IMAGE_TAG) \
+                  --image $(IMAGE_NAME):latest \
+                  --file nginx/Dockerfile \
+                  --build-arg BUILDKIT_INLINE_CACHE=1 \
+                  nginx/
+
+                echo "✅ Nginx image pushed to $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):$(IMAGE_TAG)"
+
+  # ===================================
+  # ステージ 2: Container Apps へのデプロイ
+  # ===================================
+  - stage: Deploy
+    displayName: 'Deploy to Azure Container Apps'
+    dependsOn: Build
+    condition: succeeded()
+    jobs:
+      - deployment: DeployToACA
+        displayName: 'Deploy Nginx to Container Apps'
+        environment: 'Production'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                # Container Apps Environment の作成（初回のみ）
+                - task: AzureCLI@2
+                  displayName: 'Create Container Apps Environment (if not exists)'
+                  inputs:
+                    azureSubscription: 'AzureServiceConnection'
+                    scriptType: 'bash'
+                    scriptLocation: 'inlineScript'
+                    inlineScript: |
+                      # Container Apps Environment が存在するか確認
+                      if ! az containerapp env show \
+                        --resource-group $(RESOURCE_GROUP) \
+                        --name $(CONTAINER_APPS_ENV) &> /dev/null; then
+
+                        echo "Creating Container Apps Environment..."
+                        az containerapp env create \
+                          --resource-group $(RESOURCE_GROUP) \
+                          --name $(CONTAINER_APPS_ENV) \
+                          --location $(LOCATION)
+
+                        echo "✅ Container Apps Environment created"
+                      else
+                        echo "✅ Container Apps Environment already exists"
+                      fi
+
+                # Nginx Container App の作成またはアップデート
+                - task: AzureCLI@2
+                  displayName: 'Deploy Nginx Container App'
+                  inputs:
+                    azureSubscription: 'AzureServiceConnection'
+                    scriptType: 'bash'
+                    scriptLocation: 'inlineScript'
+                    inlineScript: |
+                      # Container App が存在するか確認
+                      if az containerapp show \
+                        --resource-group $(RESOURCE_GROUP) \
+                        --name $(CONTAINER_APP_NAME) &> /dev/null; then
+
+                        echo "Updating existing Nginx Container App..."
+                        az containerapp update \
+                          --resource-group $(RESOURCE_GROUP) \
+                          --name $(CONTAINER_APP_NAME) \
+                          --image $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):$(IMAGE_TAG) \
+                          --set-env-vars \
+                            CLOUD_PROVIDER=azure \
+                            PORT=8080 \
+                            AZURE_FRONTEND_URL=$(AZURE_FRONTEND_URL) \
+                            AZURE_SYSTEM_SERVER_URL=$(AZURE_SYSTEM_SERVER_URL) \
+                            AZURE_AI_AGENT_SERVER_URL=$(AZURE_AI_AGENT_SERVER_URL)
+
+                        echo "✅ Nginx Container App updated"
+                      else
+                        echo "Creating new Nginx Container App..."
+                        az containerapp create \
+                          --resource-group $(RESOURCE_GROUP) \
+                          --name $(CONTAINER_APP_NAME) \
+                          --environment $(CONTAINER_APPS_ENV) \
+                          --image $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):$(IMAGE_TAG) \
+                          --target-port 8080 \
+                          --ingress external \
+                          --min-replicas 1 \
+                          --max-replicas 10 \
+                          --cpu 1.0 \
+                          --memory 512Mi \
+                          --registry-server $(ACR_LOGIN_SERVER) \
+                          --env-vars \
+                            CLOUD_PROVIDER=azure \
+                            PORT=8080 \
+                            AZURE_FRONTEND_URL=$(AZURE_FRONTEND_URL) \
+                            AZURE_SYSTEM_SERVER_URL=$(AZURE_SYSTEM_SERVER_URL) \
+                            AZURE_AI_AGENT_SERVER_URL=$(AZURE_AI_AGENT_SERVER_URL)
+
+                        echo "✅ Nginx Container App created"
+                      fi
+
+                # デプロイ結果の確認
+                - task: AzureCLI@2
+                  displayName: 'Verify Deployment'
+                  inputs:
+                    azureSubscription: 'AzureServiceConnection'
+                    scriptType: 'bash'
+                    scriptLocation: 'inlineScript'
+                    inlineScript: |
+                      echo "========================================="
+                      echo "📊 Deployment Summary"
+                      echo "========================================="
+
+                      # Container App の情報を取得
+                      FQDN=$(az containerapp show \
+                        --resource-group $(RESOURCE_GROUP) \
+                        --name $(CONTAINER_APP_NAME) \
+                        --query properties.configuration.ingress.fqdn \
+                        --output tsv)
+
+                      echo "✅ Nginx Container App deployed successfully"
+                      echo "   - Name: $(CONTAINER_APP_NAME)"
+                      echo "   - Image: $(ACR_LOGIN_SERVER)/$(IMAGE_NAME):$(IMAGE_TAG)"
+                      echo "   - URL: https://${FQDN}"
+                      echo "   - Health Check: https://${FQDN}/health"
+                      echo "========================================="
+
+                      # ヘルスチェック
+                      echo "🔍 Testing health check endpoint..."
+                      HEALTH_CHECK_URL="https://${FQDN}/health"
+
+                      for i in {1..10}; do
+                        if curl -s -f -m 10 "${HEALTH_CHECK_URL}" > /dev/null 2>&1; then
+                          echo "✅ Health check passed!"
+                          exit 0
+                        else
+                          echo "⏳ Waiting for health check... (${i}/10)"
+                          sleep 10
+                        fi
+                      done
+
+                      echo "⚠️  Health check did not pass within timeout. Please verify manually."
+                      exit 1

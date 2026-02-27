@@ -1,0 +1,261 @@
+# 開発(Dev)環境のための Docker Compose ファイル
+services:
+  # ===================================
+  # Nginx リバースプロキシ (エントリーポイント)
+  # ===================================
+  nginx:
+    build:
+      context: ./nginx
+      dockerfile: Dockerfile
+    container_name: ak-nginx
+    ports:
+      - "80:80" # HTTPアクセス（開発環境）
+    environment:
+      - CLOUD_PROVIDER=local # 開発環境モード
+      - PORT=80
+    depends_on:
+      - frontend
+      - system-server
+      - ai-agent-server
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "wget",
+          "--quiet",
+          "--tries=1",
+          "--spider",
+          "http://localhost/health",
+        ]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    networks:
+      - app-network # app-networkに接続
+
+  # System DB設定 - PostgreSQL
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ai-agent-user
+      POSTGRES_PASSWORD: ai-agent-user-pass
+      PGPASSWORD: password
+      POSTGRES_DB: ai-agent-db
+      DATABASE_HOST: localhost
+    # ポートフォワーディング
+    ports:
+      # ホストマシン:コンテナ
+      - "8755:5432"
+    # ボリュームマッピング
+    volumes:
+      - pgdata:/var/lib/postgresql/data # データベースのデータを永続化するためのボリューム
+    networks:
+      - app-network # app-networkに接続
+
+  # 特許 Local DB - PostgreSQL
+  patent-db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: patent-db
+    ports:
+      - "8756:5432"
+    volumes:
+      - patent-db-data:/var/lib/postgresql/data
+    networks:
+      - app-network # app-networkに接続
+
+  # 特許ワード検索用のDB - PostgreSQL
+  patent-word-search-db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: patent-word-search-db
+    ports:
+      - "8757:5432"
+    volumes:
+      - patent-word-search-db-data:/var/lib/postgresql/data
+    networks:
+      - app-network # app-networkに接続
+
+  # AI Agent Server - AI AgentのバックエンドAPI
+  ai-agent-server:
+    build:
+      context: ./ai-agent-server # ai-agent-serverディレクトリのDockerfileを使用してイメージをビルド
+      dockerfile: Dockerfile.dev
+    # ports:
+    #   - "8222:8222" # Nginx経由でアクセス（直接アクセスは無効化）
+    depends_on:
+      mcp-server:
+        condition: service_healthy # MCP Serverがヘルスチェックに合格するまで待機
+      patent-word-search-db:
+        condition: service_started # 特許ワード検索用DBが起動するまで待機
+    env_file:
+      - ./ai-agent-server/.env
+    environment:
+      - API_HOST=0.0.0.0
+      - API_PORT=8222
+      - DEBUG=true
+      - LOG_LEVEL=INFO
+      - UV_HTTP_TIMEOUT=300 # HTTP通信のタイムアウト設定（大きなパッケージのダウンロード用）
+      - NODE_ENV=dev
+      - APP_ENV=development # 開発環境であることを明示（Azure AD認証の切り替えに使用）
+      - MCP_SERVER_URL=http://mcp-server:8000 # MCP Server接続URL（コンテナ間通信）
+      - SYSTEM_SERVER_URL=http://system-server:3755 # System Server接続URL（コンテナ間通信）
+    volumes:
+      - ./ai-agent-server:/app/ai-agent-server # ローカルのai-agent-serverディレクトリをコンテナの/app/ai-agent-serverにマウント（ライブリロード用）
+      - ai-agent-venv:/app/ai-agent-server/.venv # .venvディレクトリを名前付きボリュームで保持
+      - ./docs/infra/deploy/google-cloud/main-design-387806-3c74c0c2745e.json:/app/ai-agent-server/credentials/main-design-387806-3c74c0c2745e.json:ro # BigQuery認証情報（読み取り専用）
+    command: >
+      sh -c "
+        uv sync --dev &&
+        uv run uvicorn main:app --host 0.0.0.0 --port 8222 --reload
+      "
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8222/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    networks:
+      - app-network # app-networkに接続
+
+  # Hono Server (System 全体を管理する Server) - バックエンドAPI
+  system-server:
+    build:
+      context: ./system-server # serverディレクトリのDockerfileを使用してイメージをビルド
+      dockerfile: Dockerfile.dev
+    # ports:
+    #   # ホストマシンPort:コンテナPort
+    #   - "3755:3755" # Nginx経由でアクセス（直接アクセスは無効化）
+    depends_on:
+      db:
+        condition: service_started
+      ai-agent-server:
+        condition: service_healthy # AI Agent Serverがヘルスチェックに合格するまで待機
+    env_file:
+      - ./system-server/.env
+    environment:
+      - DATABASE_URL=postgresql://ai-agent-user:ai-agent-user-pass@db:5432/ai-agent-db # ローカル環境のDB, Container間通信の場合は5432ポートを使用
+      - NODE_ENV=dev
+      - FRONT_APP_URL=http://localhost:3333
+      - AI_AGENT_SERVER_URL=http://ai-agent-server:8222
+    volumes:
+      - ./system-server:/app/system-server # ローカルのserverディレクトリをコンテナの/app/serverにマウント（ライブリロード用）
+      - /app/system-server/node_modules # node_modulesディレクトリをコンテナ内に保持（ホストにマウントしない）
+    networks:
+      - app-network # app-networkに接続
+
+  # Frontend (React Vite App) - フロントエンドアプリケーション
+  frontend:
+    # フロントエンドのDockerイメージをビルドする設定
+    build:
+      context: ./frontend # ビルドコンテキストとしてfrontendディレクトリを指定
+      dockerfile: Dockerfile.dev
+    # ports:
+    #   # ホストマシンPort:コンテナPort
+    #   - "3333:3333" # Nginx経由でアクセス（直接アクセスは無効化）
+    depends_on:
+      - system-server # system-serverコンテナに依存関係を設定（system-serverが起動した後にfrontendを起動）
+    env_file:
+      - ./frontend/.env # 環境変数ファイルを読み込み
+    environment:
+      # コンテナ内で使用する環境変数
+      - VITE_SERVER_URL=http://localhost/api/system # Nginx経由でアクセス
+      - NODE_ENV=dev # 開発モードで実行
+      - VITE_CLEARANCE_FEATURE=true # 特許クリアランス機能の有効/無効
+      - VITE_WHITESPACE_FEATURE=true # 特許ホワイトスペース探索機能の有効/無効
+    volumes:
+      # ボリュームマッピング
+      - ./frontend:/app/frontend # ローカルのfrontendディレクトリ内のsrcをコンテナの/app/frontendにマウント（Hot Reload用）
+      - /app/frontend/node_modules # node_modules は匿名ボリューム（ホストに出さない）
+    networks:
+      - app-network # app-networkに接続
+
+  # MCP Server - Model Context Protocol Server
+  mcp-server:
+    build:
+      context: ./mcp-server # mcp-serverディレクトリのDockerfileを使用してイメージをビルド
+      dockerfile: Dockerfile
+    container_name: ak-mcp-server
+    ports:
+      - "8030:8000" # ホストの8030ポートをコンテナの8000ポート(MCP Server)に接続
+    depends_on:
+      - patent-db # 特許Local DBに依存関係を設定
+      - patent-word-search-db # 特許ワード検索用DBに依存関係を設定
+      - mcp-redis # mcp-redisコンテナに依存関係を設定
+    env_file:
+      - ./mcp-server/.env # 環境変数ファイルを読み込み
+    environment:
+      - APP_ENV=development # 開発モードで実行
+      - DATABASE_URL=postgresql://postgres:postgres@patent-db:5432/patent-db # 特許Local DB接続URL（コンテナ間通信）
+      - REDIS_URL=redis://mcp-redis:6379/0 # Redis接続URL（コンテナ間通信）
+      # BigQuery設定（特許ワード検索用）
+      - BIGQUERY_PROJECT_ID=main-design-387806
+      - BIGQUERY_DATASET=usage_analysis
+      - BIGQUERY_TABLE=bi_data_ver3
+      - GOOGLE_APPLICATION_CREDENTIALS=/usr/src/app/credentials/main-design-387806-3c74c0c2745e.json
+      # 特許ワード検索データソース設定
+      - PATENT_WORD_SEARCH_DATA_SOURCE=db
+      # PostgreSQL設定（特許ワード検索用 - ローカル開発）
+      - DB_HOST=patent-word-search-db
+      - DB_PORT=5432
+      - DB_NAME=patent-word-search-db
+      - DB_USER=postgres
+      - DB_PASSWORD=postgres
+      - DB_TABLE=bi_data_ver3
+    volumes:
+      - ./mcp-server/app:/usr/src/app/app # アプリケーションコード（ライブリロード用）
+      - ./mcp-server/tests:/usr/src/app/tests # テストコード
+      - ./mcp-server/scripts:/usr/src/app/scripts # スクリプト
+      - ./mcp-server/seeds:/usr/src/app/seeds # シードデータ
+      - ./mcp-server/keys:/usr/src/app/keys # JWT鍵ペア
+      - ./mcp-server/alembic:/usr/src/app/alembic # Alembicマイグレーション
+      - ./mcp-server/alembic.ini:/usr/src/app/alembic.ini # Alembic設定
+      - ./mcp-server/pyproject.toml:/usr/src/app/pyproject.toml # プロジェクト設定
+      - ./mcp-server/uv.lock:/usr/src/app/uv.lock # 依存関係ロック
+      - ./mcp-server/Makefile:/usr/src/app/Makefile # Makefile
+      - ./docs/infra/deploy/google-cloud/main-design-387806-3c74c0c2745e.json:/usr/src/app/credentials/main-design-387806-3c74c0c2745e.json:ro # BigQuery認証情報（読み取り専用）
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # ホストマシンへのアクセス用
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+    networks:
+      - app-network # app-networkに接続
+
+  # MCP Redis - MCP Server用のRedis
+  mcp-redis:
+    image: redis:7-alpine
+    container_name: ak-mcp-redis
+    restart: unless-stopped
+    ports:
+      - "6380:6379" # ホストの6380ポートをコンテナの6379ポート(Redis)に接続
+    volumes:
+      - mcp-redis-data:/data # Redisデータを永続化するためのボリューム
+    command: redis-server --appendonly yes
+    networks:
+      - app-network # app-networkに接続
+
+# コンテナ間で共有または永続化するデータを定義
+volumes:
+  pgdata: # PostgreSQLデータを保存するための名前付きボリューム
+  patent-db-data: # 特許DBデータを保存するための名前付きボリューム
+  patent-word-search-db-data: # 特許ワード検索用DBデータを保存するための名前付きボリューム
+  ai-agent-venv: # AI Agent Serverの.venvディレクトリ用ボリューム
+  mcp-redis-data: # MCP Server用Redisデータを保存するための名前付きボリューム
+
+# コンテナ間の通信ネットワークを定義
+networks:
+  app-network: # アプリケーション全体で使用するネットワーク名
+    driver: bridge # ブリッジネットワークドライバーを使用（コンテナ間の通信を可能に）

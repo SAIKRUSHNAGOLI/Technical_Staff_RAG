@@ -1,0 +1,37 @@
+// QA Database Schema - Separate database for Q&A Master data
+generator qaClient {
+  provider = "prisma-client-js"
+  output   = "../../../node_modules/@prisma/qa-client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("QA_DATABASE_URL")
+}
+
+/* QA Master Table for RAG System */
+model QaMaster {
+  id             String    @id @default(uuid())
+  question       String    @db.Text
+  answer         String    @db.Text
+  source         String    @default("MANUAL") @db.VarChar(255)
+  category       String?   @db.VarChar(100)
+  assumption     String?   @db.Text
+  targetMaterial String?   @map("target_material") @db.Text
+  createdBy      String?   @map("created_by") @db.VarChar(255)
+  createdByName  String?   @map("created_by_name") @db.VarChar(255)
+  indexingStatus String    @default("PENDING") @map("indexing_status") @db.VarChar(20)
+  retryCount     Int       @default(0) @map("retry_count")
+  indexed        Boolean   @default(false)
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+  deletedAt      DateTime? @map("deleted_at")
+
+  @@index([indexingStatus])
+  @@index([category])
+  @@index([deletedAt])
+  @@index([indexed])
+  @@index([createdBy])
+  
+  @@map("qa_master")
+}

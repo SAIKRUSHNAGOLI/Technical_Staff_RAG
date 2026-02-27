@@ -1,0 +1,561 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
+// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/* User Entity: ユーザーの基本情報を管理するエンティティ。*/
+model User {
+  userId   String  @id @default(uuid(7)) @map("user_id") // UUID v7を指定する。
+  email String @unique @db.VarChar(320) // emailは、RFC上 320文字以内
+  password  String   // 暗号化されたパスワード (ハッシュ化された文字列)
+  name      String
+  affiliation String? // 所属
+  position String? // 役職
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @default(now()) @map("updated_at")
+
+  @@map("user") // テーブル名を指定する。
+
+  // Relation関係
+  threads Thread[] // User:Thread = 1:N の関係を持つ。
+  messages  Message[] // User:Message = 1:N の関係を持つ。
+  patentWordSearchTasks PatentWordSearchTask[] // User:PatentWordSearchTask = 1:N の関係を持つ。
+  patentStructureTableTasks PatentStructureTableTask[] // User:PatentStructureTableTask = 1:N の関係を持つ。
+  patentClearanceTasks PatentClearanceTask[] // User:PatentClearanceTask = 1:N の関係を持つ。
+  patentWhitespaceTasks PatentWhitespaceTask[] // User:PatentWhitespaceTask = 1:N の関係を持つ。
+  patentWhitespaceV2Tasks PatentWhitespaceV2Task[] // User:PatentWhitespaceV2Task = 1:N の関係を持つ。
+  keywordClearanceTasks KeywordClearanceTask[] // User:KeywordClearanceTask = 1:N の関係を持つ。
+}
+
+
+enum AiAgentMode {
+  NORMAL // 通常のChatAIモード
+  PATENT_SEARCH // 特許の検索式作成モード
+}
+
+/* AI Agent Type: メッセージごとに使用するAI Agentの種類 */
+enum AIAgentType {
+  CHAT_AI // 通常のチャットAI
+  PATENT_SEARCH // 特許検索式作成AI Agent
+  PATENT_WORD_SEARCH // 特許ワード検索AI Agent
+  PATENT_STRUCTURE_TABLE // 特許の構成表作成AI Agent
+  PATENT_CLEARANCE // 特許クリアランス（対比表チェック）AI Agent
+  PATENT_WHITESPACE // 特許ホワイトスペース探索AI Agent
+  PATENT_WHITESPACE_V2 // 特許ホワイトスペース探索AI Agent Ver.2
+  KEYWORD_CLEARANCE // キーワード特許クリアランスAI Agent
+  TS_AGENT 
+}
+
+
+/* Thread Entity: Messageのグループ。*/
+model Thread {
+  threadId String @id @default(uuid(7)) // UUID v7を指定する。
+  userId String // スレッドの作成者を特定するための外部キー
+  title String // AIがスレッドのタイトルを自動生成する。
+  mode AiAgentMode @default(NORMAL) // AIエージェントのモード（後方互換性のため残す）
+  defaultAgentType AIAgentType @default(CHAT_AI) // NOTE: デフォルトで使用するAI Agent: 最後に使用したAI Agentを記録する。
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt @default(now())
+
+  @@map("thread") // テーブル名を指定する。
+
+  // Relation関係
+  messages Message[] // Thread:Message = 1:N の関係を持つ。
+  user User @relation(fields: [userId], references: [userId]) // User:Thread = 1:N の関係を持つ。
+  patentSearchTasks PatentSearchTask[] // Thread:PatentSearchTask = 1:N の関係を持つ。
+  patentWordSearchTasks PatentWordSearchTask[] // Thread:PatentWordSearchTask = 1:N の関係を持つ。
+  patentStructureTableTasks PatentStructureTableTask[] // Thread:PatentStructureTableTask = 1:N の関係を持つ。
+  patentClearanceTasks PatentClearanceTask[] // Thread:PatentClearanceTask = 1:N の関係を持つ。
+  patentWhitespaceTasks PatentWhitespaceTask[] // Thread:PatentWhitespaceTask = 1:N の関係を持つ。
+  patentWhitespaceV2Tasks PatentWhitespaceV2Task[] // Thread:PatentWhitespaceV2Task = 1:N の関係を持つ。
+  keywordClearanceTasks KeywordClearanceTask[] // Thread:KeywordClearanceTask = 1:N の関係を持つ。
+}
+
+/* メッセージの送信者を特定するための列挙型。*/
+enum Sender {
+  USER
+  AI
+}
+
+/* Message Entity: Messageを管理するエンティティ。*/
+model Message {
+  messageId String @id @default(uuid(7)) // UUID v7を指定する。
+  userId    String // ユーザーを特定するための外部キー
+  threadId  String // メッセージのスレッドを特定するための外部キー
+  sender    Sender // メッセージの送信者タイプ
+  content   String // メッセージの内容
+
+  // マルチAI Agent対応フィールド
+  agentType AIAgentType @default(CHAT_AI) // このメッセージで使用したAI Agent
+  relatedTaskId String? // PatentSearchTask, PatentWordSearchTaskなどの関連タスクID
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt @default(now())
+
+  @@map("message") // テーブル名を指定する。
+
+  // Relation関係
+  user User @relation(fields: [userId], references: [userId]) // User:Message = 1:N の関係を持つ。
+  thread Thread @relation(fields: [threadId], references: [threadId]) // Thread:Message = 1:N の関係を持つ。
+}
+
+
+/* 特許の検索式作成タイプ */
+enum PatentSearchType {
+  J_PLATPAT // J-PlatPat
+  GOOGLE_PATENTS // Google Patents
+  PATENTSQUARE // PatentSQUARE
+}
+
+/* 特許の検索式作成タスク */
+model PatentSearchTask {
+  patentSearchTaskId String @id @default(uuid(7)) // UUID v7を指定する。
+  threadId String // スレッドを特定するための外部キー
+  taskId String @unique // AI Agent Serverから送信されるタスクID
+
+  patentSearchType PatentSearchType // 特許の検索式作成タイプ
+
+  originalQuery String @default("") // 最初の特許の検索式作成依頼のクエリ（発明内容）
+  patentSearchQuery String // 特許の検索式
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt @default(now())
+
+  @@map("patent_search_task") // テーブル名を指定する。
+
+  // Relation関係
+  thread Thread @relation(fields: [threadId], references: [threadId]) // Thread:PatentSearchTask = 1:N の関係を持つ。
+}
+
+
+/* 特許ワード検索のステータス */
+enum PatentWordSearchStatus {
+  HEARING // ヒアリング中: 廃止（2025-10-23）
+  SEARCHING  // 検索中
+  COMPLETED  // 完了
+  ERROR      // エラー
+}
+
+/* 特許ワード検索タスク */
+model PatentWordSearchTask {
+  patentWordSearchTaskId String @id @default(uuid(7)) // UUID v7を指定する。
+  threadId String // スレッドを特定するための外部キー
+  userId String // ユーザーを特定するための外部キー
+  taskId String @unique // AI Agent Serverから送信されるタスクID
+
+  // 検索パラメータ（新しいデータ構造）
+  keywordColumnMappings Json? // キーワード・カラムマッピング: [{"keyword": "アルコール", "target_columns": ["claim_text"]}, ...]
+  keywordMatchMode String @default("OR") // "AND" or "OR"
+
+  // 検索パラメータ（後方互換性のため維持）
+  keywords String[] // 検索キーワードリスト（keywordColumnMappingsから生成）
+  targetColumns String[] // 検索対象カラム（全カラム指定の場合のみ使用）
+
+  // フィルタリング条件（Ver.2で追加 - 2025-10-29）
+  claimDateFrom DateTime? @map("claim_date_from") // 出願年From
+  claimDateTo DateTime? @map("claim_date_to") // 出願年To
+  stage String? // 特許ステータス（無効/審査中/審査請求前/有効）- LIKE検索で部分一致
+
+  // ステータス
+  status PatentWordSearchStatus @default(SEARCHING) // タスクのステータス
+
+  // 検索結果
+  resultCount Int? // 検索結果件数
+  results Json? // 検索結果データ (JSON形式)
+
+  // エラー情報
+  errorMessage String? // エラーメッセージ
+
+  // タイムスタンプ
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt @default(now())
+
+  @@map("patent_word_search_task") // テーブル名を指定する。
+
+  // Relation関係
+  thread Thread @relation(fields: [threadId], references: [threadId], onDelete: Cascade) // Thread:PatentWordSearchTask = 1:N の関係を持つ。
+  user User @relation(fields: [userId], references: [userId], onDelete: Cascade) // User:PatentWordSearchTask = 1:N の関係を持つ。
+
+  @@index([threadId])
+  @@index([userId])
+  @@index([status])
+}
+
+
+/* 特許の構成表作成のステータス */
+enum PatentStructureTableStatus {
+  PROCESSING  // 処理中
+  COMPLETED   // 完了
+  ERROR       // エラー
+}
+
+/* 特許の構成表作成タスク */
+model PatentStructureTableTask {
+  patentStructureTableTaskId String @id @default(uuid(7)) // UUID v7を指定する。
+  threadId String // スレッドを特定するための外部キー
+  userId String // ユーザーを特定するための外部キー
+  taskId String @unique // AI Agent Serverから送信されるタスクID
+
+  // アップロードファイル情報
+  filename String // アップロードされたPDFのファイル名
+  fileSizeBytes Int // ファイルサイズ（バイト）
+
+  // ステータス
+  status PatentStructureTableStatus @default(PROCESSING) // タスクのステータス
+
+  // 抽出結果
+  patentNumber String? // 特許番号
+  title String? // 発明の名称
+  claims Json? // 請求項データ (構造化JSON)
+  summary String? // 全体の概要
+
+  // エラー情報
+  errorMessage String? // エラーメッセージ
+  errorDetails String? // エラー詳細
+
+  // 処理時間
+  processingTimeMs Int? // 処理時間（ミリ秒）
+
+  // タイムスタンプ
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt @default(now())
+
+  @@map("patent_structure_table_task") // テーブル名を指定する。
+
+  // Relation関係
+  thread Thread @relation(fields: [threadId], references: [threadId], onDelete: Cascade) // Thread:PatentStructureTableTask = 1:N の関係を持つ。
+  user User @relation(fields: [userId], references: [userId], onDelete: Cascade) // User:PatentStructureTableTask = 1:N の関係を持つ。
+
+  @@index([threadId])
+  @@index([userId])
+  @@index([status])
+}
+
+
+/* 特許クリアランスのステータス */
+enum PatentClearanceStatus {
+  PROCESSING  // 処理中
+  COMPLETED   // 完了
+  ERROR       // エラー
+}
+
+/* 特許クリアランスタスク */
+model PatentClearanceTask {
+  patentClearanceTaskId String @id @default(uuid(7)) // UUID v7を指定する。
+  threadId String // スレッドを特定するための外部キー
+  userId String // ユーザーを特定するための外部キー
+  taskId String @unique // AI Agent Serverから送信されるタスクID
+
+  // 入力データ
+  inventionClaims String // 発明製品の説明テキスト
+  targetPatentNumbers String[] // クリアランス対象特許番号リスト
+  csvFileName String? // アップロードされたCSVファイル名（オプション）
+
+  // ステータス
+  status PatentClearanceStatus @default(PROCESSING) // タスクのステータス
+
+  // 分析結果
+  csvContent String? // Base64エンコードされたCSVファイル
+  totalPatents Int? // 分析した特許の総数
+  highRiskCount Int? // 高一致性特許の数（スコア70以上）
+  analysisResults Json? // 詳細な分析結果データ (JSON形式)
+
+  // エラー情報
+  errorMessage String? // エラーメッセージ
+  errorDetails String? // エラー詳細
+
+  // 処理時間
+  processingTimeMs Int? // 処理時間（ミリ秒）
+
+  // タイムスタンプ
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt @default(now())
+
+  @@map("patent_clearance_task") // テーブル名を指定する。
+
+  // Relation関係
+  thread Thread @relation(fields: [threadId], references: [threadId], onDelete: Cascade) // Thread:PatentClearanceTask = 1:N の関係を持つ。
+  user User @relation(fields: [userId], references: [userId], onDelete: Cascade) // User:PatentClearanceTask = 1:N の関係を持つ。
+  patentClearanceTaskDetails PatentClearanceTaskDetail[] // PatentClearanceTask:PatentClearanceTaskDetail = 1:N の関係を持つ。
+
+  @@index([threadId])
+  @@index([userId])
+  @@index([status])
+}
+
+
+/* 特許クリアランス詳細対比表 */
+model PatentClearanceTaskDetail {
+  patentClearanceTaskDetailId String @id @default(uuid(7)) // UUID v7を指定する。
+  patentClearanceTaskId String // PatentClearanceTaskを特定するための外部キー
+
+  // 対比表情報
+  comparisonId String @unique // 対比表の一意識別子（MCP Serverから取得したUUID）
+  patentNumber String // 特許番号
+  patentTitle String // 特許名
+  infringementScore Int // 一致可能性(0-100)
+  summary String @db.Text // 一致可能性の要約説明
+  googlePatentsUrl String? // Google Patents URL
+
+  // 詳細情報（JSON）
+  claimDetails Json // 請求項詳細のリスト（ClaimDetailSchema[]）
+  overallJudgment String // 全体の判定結果（"一致" / "不一致"）
+
+  // タイムスタンプ
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt @default(now())
+
+  @@map("patent_clearance_task_detail") // テーブル名を指定する。
+
+  // Relation関係
+  patentClearanceTask PatentClearanceTask @relation(fields: [patentClearanceTaskId], references: [patentClearanceTaskId], onDelete: Cascade) // PatentClearanceTask:PatentClearanceTaskDetail = 1:N の関係を持つ。
+
+  @@index([patentClearanceTaskId])
+  @@index([comparisonId])
+  @@index([patentNumber])
+}
+
+
+/* 特許ホワイトスペース探索のステータス */
+enum PatentWhitespaceStatus {
+  PHASE1_SEARCHING     // Phase 1: 類似特許探索中
+  PHASE1_COMPLETED     // Phase 1: 類似特許探索完了（ユーザー承認待ち）
+  PHASE2_PROCESSING    // Phase 2: 新規性評価処理中
+  COMPLETED            // Phase 2: 新規性評価完了
+  ERROR                // エラー
+}
+
+/* 特許ホワイトスペース探索タスク */
+model PatentWhitespaceTask {
+  patentWhitespaceTaskId String @id @default(uuid(7)) // UUID v7を指定する。
+  threadId String // スレッドを特定するための外部キー
+  userId String // ユーザーを特定するための外部キー
+  taskId String @unique // AI Agent Serverから送信されるタスクID
+
+  // 入力データ
+  provisionalClaims String[] // 仮請求項リスト
+
+  // ステータス
+  status PatentWhitespaceStatus @default(PHASE1_SEARCHING) // タスクのステータス
+
+  // Phase 1結果（類似特許探索）
+  similarPatents Json? // 類似特許リスト（JSON形式）
+  totalCount Int? // Phase 1で取得した類似特許の総数
+
+  // Phase 2結果（新規性評価）
+  noveltyAnalysis Json? // 新規性評価結果（JSON形式）
+
+  // 統計情報
+  totalPatents Int? // 分析した特許の総数
+  highNoveltyCount Int? // 高新規性特許の数（スコア70以上）
+  lowNoveltyCount Int? // 低新規性特許の数（スコア30未満）
+
+  // エラー情報
+  errorMessage String? // エラーメッセージ
+  errorDetails String? // エラー詳細
+
+  // 処理時間
+  processingTimeMs Int? // 処理時間（ミリ秒）
+
+  // タイムスタンプ
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt @default(now())
+
+  @@map("patent_whitespace_task") // テーブル名を指定する。
+
+  // Relation関係
+  thread Thread @relation(fields: [threadId], references: [threadId], onDelete: Cascade) // Thread:PatentWhitespaceTask = 1:N の関係を持つ。
+  user User @relation(fields: [userId], references: [userId], onDelete: Cascade) // User:PatentWhitespaceTask = 1:N の関係を持つ。
+  details PatentWhitespaceTaskDetail[] // PatentWhitespaceTask:PatentWhitespaceTaskDetail = 1:N の関係を持つ。
+
+  @@index([threadId])
+  @@index([userId])
+  @@index([status])
+}
+
+
+/* 特許ホワイトスペース探索の対比表詳細 */
+model PatentWhitespaceTaskDetail {
+  patentWhitespaceTaskDetailId String @id @default(uuid(7)) // UUID v7を指定する。
+  patentWhitespaceTaskId String // PatentWhitespaceTaskへの外部キー
+  comparisonId String @unique // comparison_id（ユニーク制約）
+
+  // 特許情報
+  patentNumber String // 特許番号
+  patentTitle String? // 特許名
+  noveltyScore Int? // 新規性スコア（0-100）
+
+  // 対比表データ（JSON形式）
+  comparisonTableData Json
+
+  // タイムスタンプ
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt @default(now())
+
+  @@map("patent_whitespace_task_detail") // テーブル名を指定する。
+
+  // Relation関係
+  patentWhitespaceTask PatentWhitespaceTask @relation(fields: [patentWhitespaceTaskId], references: [patentWhitespaceTaskId], onDelete: Cascade)
+
+  @@index([patentWhitespaceTaskId])
+  @@index([comparisonId])
+}
+
+
+/* 特許ホワイトスペース探索 Ver.2 のステータス */
+enum PatentWhitespaceV2Status {
+  STEP1_SEARCHING     // Step1: 類似特許探索中
+  STEP1_COMPLETED     // Step1: 類似特許探索完了（ユーザー承認待ち）
+  STEP2_PROCESSING    // Step2: 詳細分析処理中
+  STEP2_COMPLETED     // Step2: 詳細分析完了
+  ERROR               // エラー
+}
+
+/* 特許ホワイトスペース探索 Ver.2 タスク */
+model PatentWhitespaceV2Task {
+  patentWhitespaceV2TaskId String @id @default(uuid(7)) // UUID v7を指定する。
+  threadId String // スレッドを特定するための外部キー
+  userId String // ユーザーを特定するための外部キー
+  taskId String @unique // AI Agent Serverから送信されるタスクID
+
+  // 入力データ
+  provisionalClaims String[] // 仮請求項リスト
+
+  // ステータス
+  status PatentWhitespaceV2Status @default(STEP1_SEARCHING) // タスクのステータス
+
+  // Step1結果（概要リスト）
+  comparisonTable Json? // 比較表データ（JSON形式）
+  totalCount Int? // Step1で取得した類似特許の総数
+
+  // Step2結果（詳細リスト）
+  detailedComparisonTable Json? // 詳細比較表データ（JSON形式）
+
+  // 統計情報
+  totalPatents Int? // 分析した特許の総数
+  matchCount Int? // 一致（○）の数
+  uncertainCount Int? // 不確実（△）の数
+  mismatchCount Int? // 不一致（×）の数
+
+  // エラー情報
+  errorMessage String? // エラーメッセージ
+  errorDetails String? // エラー詳細
+
+  // 処理時間
+  processingTimeMs Int? // 処理時間（ミリ秒）
+
+  // タイムスタンプ
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt @default(now())
+
+  @@map("patent_whitespace_v2_task") // テーブル名を指定する。
+
+  // Relation関係
+  thread Thread @relation(fields: [threadId], references: [threadId], onDelete: Cascade) // Thread:PatentWhitespaceV2Task = 1:N の関係を持つ。
+  user User @relation(fields: [userId], references: [userId], onDelete: Cascade) // User:PatentWhitespaceV2Task = 1:N の関係を持つ。
+
+  @@index([threadId])
+  @@index([userId])
+  @@index([status])
+}
+
+
+/* キーワード特許クリアランスのステータス */
+enum KeywordClearanceStatus {
+  PROCESSING  // 処理中
+  COMPLETED   // 完了
+  ERROR       // エラー
+}
+
+/* キーワード特許クリアランスタスク */
+model KeywordClearanceTask {
+  keywordClearanceTaskId String @id @default(uuid(7)) // UUID v7を指定する。
+  threadId String // スレッドを特定するための外部キー
+  userId String // ユーザーを特定するための外部キー
+  taskId String @unique // AI Agent Serverから送信されるタスクID
+
+  // 入力データ
+  keywords Json  // キーワード情報のリスト（JSON形式）
+  targetPatentNumbers String[]  // クリアランス対象特許番号リスト
+  csvFileName String?  // アップロードされたCSVファイル名（オプション）
+
+  // ステータス
+  status KeywordClearanceStatus @default(PROCESSING)
+
+  // 分析結果
+  summaryTable Json?  // 対比表（サマリー表）データ（JSON形式）
+  claimEvaluations Json?  // 請求項・構成要件ごとの評価リスト（JSON形式）
+  totalPatents Int?  // 分析した特許の総数
+  matchCount Int?  // 一致可能性あり（○）の特許数
+  uncertainCount Int?  // 不確実（△）の特許数
+  mismatchCount Int?  // 不一致（×）の特許数
+
+  // エラー情報
+  errorMessage String? // エラーメッセージ
+  errorDetails String? // エラー詳細
+
+  // 処理時間
+  processingTimeMs Int? // 処理時間（ミリ秒）
+
+  // タイムスタンプ
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt @default(now())
+
+  @@map("keyword_clearance_task") // テーブル名を指定する。
+
+  // Relation関係
+  thread Thread @relation(fields: [threadId], references: [threadId], onDelete: Cascade) // Thread:KeywordClearanceTask = 1:N の関係を持つ。
+  user User @relation(fields: [userId], references: [userId], onDelete: Cascade) // User:KeywordClearanceTask = 1:N の関係を持つ。
+  details KeywordClearanceTaskDetail[] // KeywordClearanceTask:KeywordClearanceTaskDetail = 1:N の関係を持つ。
+
+  @@index([threadId])
+  @@index([userId])
+  @@index([status])
+}
+
+
+/* キーワード特許クリアランス詳細対比表 */
+model KeywordClearanceTaskDetail {
+  keywordClearanceTaskDetailId String @id @default(uuid(7)) // UUID v7を指定する。
+  keywordClearanceTaskId String // KeywordClearanceTaskを特定するための外部キー
+
+  // 対比表情報
+  comparisonId String @unique // 対比表の一意識別子（UUID）
+  patentNumber String // 特許番号
+  patentTitle String // 特許名
+  overallJudgment String // 判定（○/△/×）
+  judgmentReason String @db.Text // 判定理由
+  importanceScore Float // 重要度スコア
+  matchedKeywords String[] // マッチしたキーワードリスト
+  matchedLocations String[] // マッチした箇所リスト
+  googlePatentsUrl String? // Google Patents URL
+
+  // 詳細情報（JSON）
+  claimDetails Json // 請求項詳細のリスト（claimEvaluations データ）
+
+  // タイムスタンプ
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt @default(now())
+
+  @@map("keyword_clearance_task_detail") // テーブル名を指定する。
+
+  // Relation関係
+  keywordClearanceTask KeywordClearanceTask @relation(fields: [keywordClearanceTaskId], references: [keywordClearanceTaskId], onDelete: Cascade) // KeywordClearanceTask:KeywordClearanceTaskDetail = 1:N の関係を持つ。
+
+  @@index([keywordClearanceTaskId])
+  @@index([comparisonId])
+  @@index([patentNumber])
+}
+
+
+
